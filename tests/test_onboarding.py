@@ -105,6 +105,73 @@ class OnboardingTest(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.herdr_calls, [])
 
+    def test_path_hosts_are_reported_without_starting_them(self):
+        for name in ('herdr-core', 'hc', 'herdr-app'):
+            with self.subTest(name=name), mock.patch.object(subprocess, 'run', side_effect=AssertionError):
+                self.binaries = {'codex', name}
+                _, _, rows = self.report('doctor')
+                self.assertEqual(rows['host']['status'], 'ok')
+                self.assertIn('/fake/bin/' + name, rows['host']['message'])
+        self.assertEqual(self.snapshot(), {})
+        self.assertEqual(self.herdr_calls, [])
+
+    @mock.patch.object(onboarding, 'WINDOWS', True)
+    def test_windows_host_paths_and_path_precedence(self):
+        local = self.home / 'Local AppData'
+        core = local / 'Programs/herdr-core/herdr-core.exe'
+        app = local / 'Programs/herdr-app/herdr-app.exe'
+        for file in (core, app):
+            file.parent.mkdir(parents=True)
+            file.touch()
+        self.binaries.add('hc')
+        with mock.patch.dict(os.environ, {'LOCALAPPDATA': str(local)}):
+            code, data, rows = self.report('setup', '--no-plugin', '--no-shortcuts')
+            self.assertEqual(code, 0, data)
+            self.assertEqual(rows['host']['status'], 'ok')
+            for target in (str(core), str(app), '/fake/bin/hc'):
+                self.assertIn(target, rows['host']['message'])
+            before = self.snapshot()
+            self.binaries.add('herdr-core')
+            with mock.patch.dict(os.environ, {'HERDR_ROUTER_LANGUAGE': 'zh'}):
+                code, data, rows = self.report('doctor')
+            self.assertEqual(code, 0, data)
+            self.assertIn('/fake/bin/herdr-core', rows['host']['message'])
+            self.assertNotIn(str(core), rows['host']['message'])
+            self.assertIn(str(app), rows['host']['message'])
+            self.assertEqual(self.snapshot(), before)
+            self.assertEqual(self.herdr_calls, [])
+
+    def test_cli_only_install_and_doctor_do_not_require_either_tui_or_core(self):
+        self.binaries.remove('herdr')
+        for args in [('setup', '--no-plugin', '--no-shortcuts'), ('doctor',)]:
+            code, data, rows = self.report(*args)
+            self.assertEqual(code, 0, data)
+            self.assertTrue(data['ok'])
+            self.assertEqual(rows['host']['status'], 'warning')
+            self.assertEqual(rows['herdr']['status'], 'missing')
+        self.assertEqual(rows['plugin']['status'], 'missing')
+        for key in onboarding.BINDINGS:
+            self.assertEqual(rows['key:' + key]['status'], 'missing')
+        self.assertEqual(self.herdr_calls, [])
+
+    def test_legacy_diagnostics_do_not_hide_required_failures(self):
+        self.binaries.add('herdr-core')
+        self.report('setup', '--no-plugin', '--no-shortcuts')
+        before = self.snapshot()
+        with mock.patch.object(onboarding, 'read_bindings', side_effect=PermissionError('denied')):
+            code, data, rows = self.report('doctor')
+            self.assertEqual(code, 0, data)
+            self.assertEqual(rows['herdr']['status'], 'ok')
+            self.assertEqual(rows['plugin']['status'], 'missing')
+            self.assertEqual(rows['shortcuts']['status'], 'error')
+            self.assertIn('denied', rows['shortcuts']['message'])
+            self.assertEqual(self.snapshot(), before)
+            self.binaries = {'herdr-core'}
+            code, data, rows = self.report('doctor')
+            self.assertEqual(code, 1, data)
+            self.assertFalse(data['ok'])
+            self.assertEqual(rows['agents']['status'], 'missing')
+
     def test_repeated_setup_does_not_add_bindings_backups_or_relink_plugin(self):
         self.report('setup')
         before = self.snapshot()

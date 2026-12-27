@@ -2,19 +2,27 @@
 
 给在这个仓库里协作的 agent（Claude Code / Sonnet 等）看的。用户向的功能说明见 `README.md`，本文只讲**代码怎么组织、数据怎么流、出问题去哪查、改动时别踩哪些坑**。
 
-## 一句话
+## 定位与入口
 
-把一段任务文本按 N 个维度（难度、时长、范围、任务类型…）打出概率分布，再给每个「档位」（agent + model + effort + 在各维度上的一个坐标点）算罚分，罚分最低的档位胜出，然后用 Herdr 在旁边开 pane 启动这个 agent 并把任务发过去。
+TaskRouter 是宿主无关的任务路由工具。CLI 使用 `herdr-router route/usage/classify/dispatch`，加 `--json` 供程序读取。也可用本地 HTTP API 试算和查询，网页不提供 `/api/dispatch`。Python 入口按 `router.core`、`router.assessors`、`router.adapters` 分层，由 `router.host` 连接 CLI 和网页。
+
+判断模型固定为 `jev-1.13-free`。沿用返回的比值，`route --json` 输出 `score.penalty()` 的完整排名和罚分分解。Magpie 用量只决定资格，查不到用量时保留 `unknown`，所有额度池确认耗尽才提示重选。
+
+当前 Windows 宿主是 herdr-core（`hc`）和 herdr-app。`alma_herdr` 通过 `alma herdr` 桥接，要求明确指定电脑、工作区并逐次授权。需要精确指定 model 和 effort 时用 `direct_cli`。各适配器并列，只有明确授权才可派发，禁止自动切换、降级或重发。旧 Herdr 插件和快捷键仅供可选的旧 TUI 集成，对 herdr-core 不生效。
 
 - Python ≥ 3.11，**只用标准库**（不要引入第三方依赖；`certifi` 只是可选兜底）。
 - 前端是原生 JS + SVG，无构建、无 CDN。
 - 维度和档位全是数据（`config/policy.default.json`），**加维度 / 调坐标不应该需要改代码**。如果某个需求逼你去改 `score.py` 来"特判某个维度"，先停下来想能不能用数据表达。
 
-## 安装位置（本机）
+## 安装位置
+
+Windows 可直接运行 `.\bin\herdr-router.cmd`。默认配置和状态目录分别为 `%APPDATA%\TaskRouter` 和 `%LOCALAPPDATA%\TaskRouter`。`doctor` 与 `setup` 只按路径识别宿主，不推断进程状态。`doctor` 保留旧 TUI 诊断，缺少这些可选项不影响整体结果。
+
+### 旧 TUI 安装示例（macOS / Linux）
 
 | 东西 | 位置 |
 |---|---|
-| 仓库 | `~/Projects/herdr-router`（按阶段提交，保留可回退快照） |
+| 仓库 | `~/Projects/herdr-router` |
 | CLI | `~/.local/bin/herdr-router` → `bin/herdr-router`（symlink） |
 | Herdr 插件 | `herdr plugin link ~/Projects/herdr-router`（已 link，改代码即生效，`herdr-plugin.toml` 改了才需要重新 link / reload） |
 | Claude Code skill | `~/.claude/skills/herdr-route` → `skill/`（symlink） |
@@ -27,14 +35,16 @@
 | ├ `ui.json` | 后台网页服务的 `{pid, host, port}` |
 | └ `ui.log` | 插件 action 后台启动的网页服务日志 |
 
-插件运行时 Herdr 会注入 `HERDR_PLUGIN_CONFIG_DIR` / `HERDR_PLUGIN_STATE_DIR`，`model.config_dir()` / `state_dir()` 优先读它们。**测试时把这两个变量指到临时目录，就不会碰到用户真实配置。**
+测试时把 `TASK_ROUTER_CONFIG_DIR` 和 `TASK_ROUTER_STATE_DIR` 指向临时目录。这两个变量优先于旧插件注入的 `HERDR_PLUGIN_CONFIG_DIR` 和 `HERDR_PLUGIN_STATE_DIR`。
 
 ## 目录与模块
+
+以下 `router.*` 旧模块名保留为兼容入口。派发流程中的 pane、popup 和插件操作仅适用于旧版 `herdr` 适配器。
 
 ```
 bin/herdr-router          入口；把仓库根加进 sys.path 后调 router.cli.main
 herdr-plugin.toml         插件清单：popup pane + 3 个 action
-config/policy.default.json 内置默认 policy（version 3：档位用 point；v2 的 ranges 在 load 时自动迁移）
+config/policy.default.json 内置默认 policy（v4，读取时兼容 v3）
 router/
   __init__.py   __version__, PLUGIN_ID
   model.py      policy 的读 / 存 / 校验；config_dir / state_dir；KNOWN_KINDS
@@ -56,7 +66,7 @@ tools/build_default_policy.py  从 AA 数据生成默认 policy
 tests/          test_router.py（引擎）、test_web.py（API 安全）、fixtures/（录制的 Jev 响应）
 ```
 
-依赖方向：`cli / web → dispatch → herdr`；`cli / web → score → classify → model`；`score → agents`；`web → catalog → model`。`model` 不依赖别的业务模块（只引 `agents.EFFORTS`）。
+CLI 和网页共享评估与排名逻辑。只有 CLI 的显式派发和旧 TUI 的确认操作会调用 `router.host.dispatch` 执行任务。
 
 ## 数据流
 
@@ -79,10 +89,10 @@ Decision{profile_id, kind, model, effort, args, prompt, reason, assessment, rank
   │ cli.render（人看） / to_dict（--json）
   │ dispatch.dispatch（只有 dispatch 子命令和 popup 回车才会走到）
   ▼
-herdr pane split → herdr agent start <name> --kind K --pane P -- <args> → herdr agent prompt
+选定的适配器 → 预检与提交 → 回执（旧 herdr 流程见下文）
 ```
 
-派发先用 `agent prompt --wait --until working --until blocked --timeout 15000` 确认活动；stalled 时只补充一次 `agent wait` 观察 working/blocked，不重发。用户 `--wait` 的结束等待在确认后单独执行，且不传 `--until settled`（Herdr 没有这个状态）。等待结束超时仍保留 `prompt_status=confirmed`。
+旧版 `herdr` 派发先用 `agent prompt --wait --until working --until blocked --timeout 15000` 确认活动；stalled 时只补充一次 `agent wait` 观察 working/blocked，不重发。用户 `--wait` 的结束等待在确认后单独执行，且不传 `--until settled`（Herdr 没有这个状态）。等待结束超时仍保留 `prompt_status=confirmed`。
 
 每次调用 `dispatch()` 有 `dispatch_id`，finally 写一条终态记录（`event=dispatch`，保留旧字段），补充 `stage/status/prompt_status`。`not_sent` 是确定未发送，`unknown` 是可能已送达但无法确认，`confirmed` 是观察到提交后的活动。失败 `HerdrError` 带已知 pane/agent 和这些字段。CLI `--json` 成功 stdout 只有一个对象，失败 stdout 空、stderr 结构化错误；不要仅凭 exit 1 判断可以重试。
 
@@ -90,7 +100,7 @@ popup 的调用约定和 CLI `dispatch` 子命令一致：回车拿到 Decision 
 
 `dispatch()` 在 prepare 前创建 Session（id = dispatch_id），关键执行边界独立提交 checkpoint，事务不能跨 Herdr RPC。发送前先存 `prompt/unknown`；这一写入失败时不调用 prompt，实际输出保持 `not_sent`。确认后的 checkpoint 和最后存储失败不能遮蔽原异常或已确认送达，也不能跳过用户要求的 wait，输出附带 `session_warning`；锁竞争用 `session_store_busy` 区分其他存储错误。`in_progress` 仅表示缺少终态，不能用它断言 agent 当前工作或任务成功；不靠 PID 猜完成，不自动恢复/重发。
 
-`session list/show` 不加载 policy、不调用 Herdr、不创建不存在的数据库。`dispatch --session <parent> --handoff <file>` 是新 pane/新尝试，通过 parent_id 关联，继承并验证同一 realpath cwd；前一 agent 的对话不会自动复制。父尝试必须 confirmed，但这不证明前一任务完成；交接前先人工检查结果。handoff 普通 UTF-8 文件最多 48KiB，保留正文快照；只用新 task 路由，`decide()` 后再拼交接（防止摘要里的 @alias/!override 改路由或流入 Jev），最终 prompt 最多 64KiB。网页不读取 Session、不能派发。
+`session list/show` 不加载 policy、不调用 Herdr、不创建不存在的数据库。`dispatch --session <parent> --handoff <file>` 是新 pane/新尝试，通过 parent_id 关联，继承并验证同一 realpath cwd；前一 agent 的对话不会自动复制。父尝试必须 confirmed，但这不证明前一任务完成；交接前先人工检查结果。handoff 普通 UTF-8 文件最多 48KiB，保留正文快照；只用新 task 路由，`decide()` 后再拼交接（防止摘要里的 @alias/!override 改路由或流入 Jev），最终 prompt 最多 64KiB。网页可只读查询 Session，不能派发。
 
 隔离按需选择：新任务默认 shared，零 Git 扫描；CLI `--isolation worktree` 才预检与创建。路由前拍 committed HEAD/状态快照，路由后复查，超时预算覆盖两轮检查与实际检出，不包含评估模型。新树要干净源库，拒绝未提交/未跟踪内容、bare/unborn、sparse/submodule、基线不存在的子目录。正常 hooks/filter 照常执行，不额外装依赖或复制 ignored 文件。清理继承 GIT_* 避免操作错误仓库。创建使用独立进程组，超时/中断停止 owned Git，保留已知状态与路径，不自动 fallback/remove。
 
@@ -114,13 +124,12 @@ popup 的调用约定和 CLI `dispatch` 子命令一致：回车拿到 Decision 
 
 ### Jev / System One 后端
 
-- 默认 OpenCode Zen：`base_url=https://opencode.ai/zen`，`model=jev-1.13-free`，**免费模型不需要 key**。付费 `jev-1.13` 读 `backend.api_key_env`（默认 `OPENCODE_API_KEY`）作为 Bearer。
+- OpenCode Zen 默认地址为 `https://opencode.ai/zen`，固定判断模型 `jev-1.13-free` 无需 key。
 - 请求：`{"state": 任务文本, "model": ..., "questions": {维度id: {type, instructions, criteria}}}`；score 维度的 criteria 是 `levels` 列表，choice 维度是 `options` 字典。
 - 响应：`answers[维度id].probabilities`（score 维度的 key 是 `"0"`,`"1"`…字符串）和 `confidence`。`parse_systemone` 会归一化、丢掉不认识的选项。
 - **必须带自定义 User-Agent**，否则 Cloudflare 返回 403 / error 1010。
 - python.org 版 Python 没装 CA 根证书 → `_ssl_context()` 依次试 certifi、`/etc/ssl/cert.pem`。
 - `backend.include_repo_signals` 默认 false：实测把仓库信号塞进 state 会让简单任务被判难（rename 的 P(hard) 从 0.10 升到 0.34）。
-- 本地替代：Kev，`base_url=http://127.0.0.1:8009`，`model=kev-latest`。
 - 超时默认 5 秒，失败自动走关键词兜底，错误写在 `assessment.details.systemone_error`。
 
 ## 默认 policy 速览
@@ -149,7 +158,7 @@ agent 参数映射（`agents.build_args`）：claude `--model/--effort`；codex 
 cd ~/Projects/herdr-router
 
 # 新机器安装 / 只读检查（安装不覆盖已有 skill、链接或冲突键）
-./bin/herdr-router setup
+./bin/herdr-router setup --no-plugin --no-shortcuts
 ./bin/herdr-router doctor --json
 
 # 全部测试（含 pty 驱动的 popup 编辑器用例，不联网）
@@ -163,8 +172,8 @@ herdr-router route "…" --no-systemone                       # 只用关键词�
 herdr-router classify "…"                                   # 只看各维度分布
 herdr-router --policy /path/to/draft.json route "…"         # 用另一份 policy
 
-# 真的派发（必须在 Herdr pane 里）
-herdr-router dispatch "…" --dry-run
+# 预览不启动 Agent。仅在获授权后执行实际派发，默认 herdr 需要旧 TUI 的 pane
+herdr-router dispatch "…" --dry-run --json
 herdr-router dispatch "…" --json
 
 # 网页编辑器
@@ -247,7 +256,7 @@ p=model.load(); print(json.dumps(classify.systemone_request('把这个变量重�
 - 手动起网页做实验时换个端口（如 `--port 8796`）并同样隔离这两个目录，避免冲掉用户正在用的 8765 实例和令牌。
 - 看网页效果**不要用用户的 Chrome**（包括 headless 跑他的 Chrome 和 Claude in Chrome 扩展）。用 Playwright 自带的独立浏览器 `~/Library/Caches/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-mac-arm64/chrome-headless-shell`，配临时 `--user-data-dir`，通过 `--remote-debugging-pipe` 用标准库驱动 CDP（fd 3/4 用 `sh -c '… 3<&N 4>&M'` 接上）。测完删掉临时 profile。
 
-## 和 Herdr 交互的注意事项
+## 和旧版 Herdr TUI 交互的注意事项
 
 - Herdr 0.9.3。CLI 语法以 `herdr --help` / `herdr agent` / `herdr pane` 的输出为准。
 - 只在 `HERDR_ENV=1` 时操作 Herdr；默认 `--no-focus`，不要关闭不是自己创建的 pane / tab / workspace，不要 `herdr server stop`。

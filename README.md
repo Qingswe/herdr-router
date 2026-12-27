@@ -1,45 +1,88 @@
-# herdr-router
+# TaskRouter
 
-herdr-router decides which coding agent, model, and reasoning effort should
-handle a task, then starts that agent in a new [Herdr](https://herdr.dev) pane
-and sends it the task.
+TaskRouter is a **host-independent task routing tool**. Give it a task and a
+policy to compare agent, model and reasoning effort profiles. Routing returns
+a ranking. Only an explicit dispatch can submit the task.
 
-If you run several coding agents, picking one for every task by hand gets
-tedious, and the defaults are often wrong in both directions: a strong model at
-high effort spends quota on a one-line rename, and a small model fails at a
-design problem. herdr-router makes that choice from a policy you can see and
-edit, and explains each decision.
+## Command line
 
-https://github.com/user-attachments/assets/a3fac404-4d1f-4d71-b9cc-b34376324952
+The CLI is `herdr-router`. Run it from `bin/herdr-router` on macOS or Linux
+or `bin\herdr-router.cmd` on Windows. These examples leave agents idle.
 
-*16-second demo ([MP4](docs/media/herdr-router-demo.mp4)): Ctrl+B, then d opens
-the router. Enter a task, see the recommended agent, model and effort, then
-press Enter to start Codex in a new pane. The interface is in English; typing
-and waiting are sped up, with the popup's local path hidden.*
+```bash
+herdr-router route "diagnose an intermittent login failure" --json
+herdr-router usage --json
+herdr-router classify "diagnose an intermittent login failure" --json
+herdr-router dispatch "diagnose an intermittent login failure" --dry-run --json
+```
+
+`classify` returns probability distributions from the fixed `jev-1.13-free`
+judge. `route --json` uses those ratios to return the complete ranking and
+the `score.penalty()` breakdown for each profile. Add `--no-systemone` for
+an offline preview using keyword rules. `dispatch --dry-run` also previews
+the workspace plan.
+
+`usage` reads Magpie quota snapshots separately. Quota never changes the
+penalties. Unavailable data stays `unknown`. When every pool is confirmed
+exhausted, TaskRouter asks you to choose again.
+
+## Local HTTP API
+
+Run `herdr-router ui --open` to start the local editor on `127.0.0.1:8765`.
+The following read-only operations require an allowed host and the editor's
+`hr_token` cookie or `X-Router-Token` header. Send JSON for POST requests.
+
+| Method | Path | Result |
+| --- | --- | --- |
+| POST | `/api/route` | Preview a task against the saved policy or an unsaved draft |
+| POST | `/api/map` | Compute the routing map or inspect one point |
+| GET | `/api/policy` | Current policy, source and installed agent kinds |
+| GET | `/api/adapters` | Adapter capabilities, availability and public settings |
+| GET | `/api/sessions?limit=N` | Recent session summaries without task or handoff bodies (1–200) |
+| GET | `/api/sessions/<id>` | One session with its decision, task and handoff snapshot |
+| GET | `/api/healthz` | Version, policy validity, assessor circuit state and session store readability |
+| POST | `/api/assessors/probe` | Offline probe by default. `{"live":true}` requests one live Jev probe |
+
+The editor can save policy changes separately with `PUT /api/policy`.
+The web server cannot dispatch tasks. `/api/dispatch` returns 404.
+
+## Python layers
+
+| Package | Responsibility |
+| --- | --- |
+| `router.core` | Validate policies, apply overrides, compute penalties and evaluate quota eligibility independently |
+| `router.assessors` | Obtain Jev distributions, handle timeouts and caching, and provide offline keyword rules |
+| `router.adapters` | Read local data, persist sessions and implement delivery to a selected target |
+| `router.host` | Expose the CLI and HTTP API and coordinate explicitly requested dispatches |
+
+## Execution adapters
+
+Select one adapter through `dispatch.adapter` or `--adapter`. The five
+adapters are peers. TaskRouter never switches tools, chooses a computer,
+falls back to another adapter or resends a task on its own.
+
+- `alma_herdr` connects to herdr-core through the `alma herdr` bridge.
+  Specify the computer and workspace. Explicit authorization is mandatory.
+- `direct_cli` passes native arguments to a local executable. Use it for
+  precise model and effort control when the selected CLI supports both.
+- `rex` addresses a registered project and host with the original task ID.
+- `http_mcp` sends one request to an HTTPS or loopback endpoint.
+- `herdr` keeps the original pane workflow as the compatibility default.
+
+The four alternatives to `herdr` require `--authorize` for each real
+submission. See [adapter settings](#usage-and-explicit-dispatch-policy-v4).
+The [optional legacy TUI integration](#optional-legacy-herdr-tui-integration)
+provides plugin actions and shortcuts only for the old Herdr TUI.
+**herdr-core (`hc`) and herdr-app do not support those hooks.**
 
 ![Routing map: profile dots placed by difficulty and duration, with the background shaded by the profile that wins each area](docs/images/routing-map-en.png)
 
 *The routing map in the web editor. Each dot is a profile; the shading shows
 which profile a task at that difficulty and duration would go to.*
 
-## How it works
-
-1. **Assess the task.** The task text is scored on a set of dimensions:
-   difficulty, duration, scope, and task type by default. This uses the free
-   `jev-1.13-free` model on OpenCode Zen (no API key), with English and Chinese
-   keyword rules as an offline fallback.
-2. **Pick a profile.** A profile is an agent, model, and effort with a position
-   on those dimensions, for example Codex with GPT-6.1 Sol at medium effort.
-   Each profile gets a penalty for being too weak, being more than the task
-   needs, mismatching the task type, and its price and time per task. The
-   lowest penalty wins.
-3. **Dispatch in Herdr.** The router splits the current pane, starts the chosen
-   agent with the right model and effort flags, sends the task, and waits until
-   Herdr sees the agent working or blocked.
-
 ## Features
 
-- **Routing is data, not code.** Dimensions, profiles, weights, and aliases live
+- **Policy-driven routing.** Dimensions, profiles, weights, and aliases live
   in one JSON policy. Adding a dimension needs no code change.
 - **Territory map with draggable profiles.** The editor shades the plane by the
   winning profile, computed by the same scoring code the CLI uses. Drag a dot
@@ -69,49 +112,40 @@ explains how.
 
 ## Requirements
 
-- macOS or Linux, with Python 3.11 or newer available as `python3`.
-- [Herdr](https://herdr.dev), tested with 0.9.3. Dispatching only works from
-  inside a Herdr pane.
-- At least one agent CLI used by the enabled profiles, such as Codex, Claude
-  Code, or OpenCode, installed and signed in. The router only checks that the
-  binary is on `PATH`; model access depends on that CLI's account.
+- Python 3.11 or newer on Windows, macOS or Linux. TaskRouter uses the Python
+  standard library and a build-free JavaScript frontend.
+- Local routing checks enabled profiles against agent CLIs on `PATH`. Install
+  the CLI you plan to use. Its account controls model access.
+- Only the `herdr` adapter requires a legacy Herdr pane. You can run the
+  router and web editor without a terminal integration.
 
 ## Install
 
 ```bash
 git clone https://github.com/Qingswe/herdr-router.git
 cd herdr-router
-./bin/herdr-router setup
+./bin/herdr-router setup --no-plugin --no-shortcuts
+./bin/herdr-router doctor --json
 ```
 
-`setup` links the CLI into `~/.local/bin`, detects installed agent CLIs,
-installs the bundled `herdr-route` skill for them, links the Herdr plugin,
-and adds available router shortcuts. It reports each result and preserves
-existing skills, CLI links, disabled/different plugin installations, and
-conflicting keys. Existing Herdr config is backed up before changes. It tries
-to reload the running server; if the server is stopped, start Herdr to apply
-the saved config. No agent CLI, account, or model subscription is installed.
+On Windows use `.\bin\herdr-router.cmd` in place of `./bin/herdr-router`.
+This setup links the CLI into `~/.local/bin` and installs the bundled
+`herdr-route` skill for detected agents. Repeat `--agent` to limit the
+selection, for example `--agent claude --agent codex`. Existing files and
+conflicting skills are preserved. Keep the checkout in place, add
+`~/.local/bin` to `PATH` and start a fresh agent session to load the skill.
 
-The CLI, plugin, and skills run from this checkout, so keep it where it is.
-Add `~/.local/bin` to `PATH` in your shell startup file if setup reports it
-missing. Start a new agent session after setup to load the skill.
+`doctor` is read-only. Both `doctor` and `setup` look for `herdr-core`,
+`hc` and `herdr-app` on `PATH` and check the standard Windows installation
+folders for the core and desktop executables. The `host` row reports
+installation paths without starting a process or asserting that it is
+running. Missing host components produce a warning.
 
-Check the installation at any time (read-only, no server or network needed):
-
-```bash
-./bin/herdr-router doctor
-herdr-router doctor --json
-```
-
-Both commands exit with status 1 when required items are missing, conflicting,
-or invalid. PATH and deferred config reload reminders are warnings. To install
-or check skills for specific agents, repeat `--agent`:
-
-```bash
-./bin/herdr-router setup --agent claude --agent codex
-./bin/herdr-router setup --no-shortcuts   # keep shortcuts entirely manual
-./bin/herdr-router setup --no-plugin      # skip plugin linking
-```
+`doctor` retains the `herdr`, `plugin` and shortcut diagnostics for legacy
+users. These optional rows do not affect the overall `ok` value or exit
+code. Required checks such as policy validation and agent CLI detection
+still fail with exit code 1. Running `setup` without the two skip flags
+also configures the old TUI and reports conflicts as failures.
 
 Skill locations (each contains `herdr-route/SKILL.md`):
 
@@ -129,84 +163,21 @@ The skill includes dispatch, wait, and result inspection; a separate `herdr`
 skill is not required. It teaches agents to delegate when you request it.
 Human-facing terminal commands and the popup remind you to run setup if a
 detected agent's skill is missing or points to another checkout. JSON output
-stays unchanged. `herdr plugin link` or `herdr plugin install` on its own does
-not run this setup; run the checkout's `bin/herdr-router setup` afterward.
+stays unchanged.
 
-## Usage
+## Inspecting a decision
 
-Check where a task would go. This launches nothing and needs no network:
+Run `herdr-router route "rename one variable" --no-systemone --json` for an
+offline ranking. Terminal output defaults to Chinese. Set
+`"terminal_language": "en"` in the policy or `HERDR_ROUTER_LANGUAGE=en`
+for a single command.
 
-```bash
-herdr-router route "rename one variable" --no-systemone
-```
+After dispatch, inspect `prompt_status`. An `unknown` or `confirmed` result
+means the task may already have arrived. Check the original target before
+taking any further action. See [Dispatch and recovery](docs/guide.md#dispatch-and-recovery).
 
-It prints the estimate for each dimension, the chosen profile, and the top
-three with their penalties. Terminal output is in Chinese by default. For
-English, add `"terminal_language": "en"` to your policy (it also applies to
-the popup), or set `HERDR_ROUTER_LANGUAGE=en` for a single command.
-
-From inside a Herdr pane, dispatch it for real:
-
-```bash
-herdr-router dispatch "fix the intermittent crash on login"
-herdr-router dispatch "@opus review the session schema"    # pin a profile by alias
-herdr-router dispatch "..." --dry-run                      # decide and validate only
-```
-
-If a dispatch fails, read `prompt_status` before retrying: `unknown` or
-`confirmed` means the task may already have arrived, so look at the pane instead
-of sending it again. See [Dispatch and recovery](docs/guide.md#dispatch-and-recovery).
-
-Open the web editor:
-
-```bash
-herdr-router ui --open     # 127.0.0.1:8765, opens the browser
-herdr-router ui --stop     # stop an editor the plugin started in the background
-```
-
-Saving writes `~/.config/herdr/plugins/config/herdr-router/policy.json` and
-keeps the last 10 versions.
-
-## Herdr shortcuts
-
-`setup` adds these bindings to `~/.config/herdr/config.toml` (or
-`HERDR_CONFIG_PATH`), preserving keys already in use. If you skipped shortcuts
-or need different keys, add them manually:
-
-```toml
-[[keys.command]]
-key = "prefix+d"
-type = "plugin_action"
-command = "herdr-router.route"
-
-[[keys.command]]
-key = "prefix+ctrl+d"
-type = "plugin_action"
-command = "herdr-router.route-selection"
-
-[[keys.command]]
-key = "prefix+shift+e"
-type = "plugin_action"
-command = "herdr-router.open-editor"
-```
-
-Run `herdr server reload-config` to apply them. `prefix` means your configured
-Herdr prefix key: press it first, then the key below. Linking the plugin alone
-does not install these bindings; `setup` does.
-
-| After the prefix | Action |
-|---|---|
-| `d` | Open the router popup for the focused pane |
-| `Ctrl+d` | Open the popup with selected terminal text as the task |
-| `Shift+e` | Open the local web editor |
-
-In the popup, enter a task and press Enter to see the recommendation. Press
-Enter again to dispatch it: the popup hides itself at once and dispatches in
-the background, so you keep working while the pane is created; a failure or an
-unconfirmed delivery reopens it with the details. `Esc` (or Ctrl-C) closes the
-popup from any prompt. To adjust instead, type `k` (profile), `m` (model),
-`e` (effort), or `t` (task), then press Enter. The
-[guide](docs/guide.md#herdr-plugin-actions) has more details.
+The web editor keeps the last 10 saved policy versions. Use
+`herdr-router ui --stop` to stop a background editor.
 
 ## TaskRouter on Windows
 
@@ -221,8 +192,7 @@ installation, preview a task offline and list existing sessions.
 ```
 
 The previews need a matching agent CLI on PATH. Omit `--no-systemone` to use
-the configured assessor. A missing integration makes `doctor` exit with
-status 1 and a JSON report. Windows opens the local web editor for `popup`,
+the configured assessor. Windows opens the local web editor for `popup`,
 `action route` and `action route-selection`. These shortcuts print a private
 access URL. They never send the selection or launch an agent. Stop the
 editor with `.\bin\herdr-router.cmd ui --stop`.
@@ -301,9 +271,9 @@ adapters. They do not track subsequent task progress.
 
 ### Assessor resilience (Jev stays the judge)
 
-The judge is always `jev-1.13-free`; a `backend.model` or `backend.assessor`
-value that tries to replace it fails policy validation. Every judge call goes
-through `router.assessors.registry` with three transport protections:
+The judge is always `jev-1.13-free`. Policy validation rejects changes to
+the judge through `backend.model` or `backend.assessor`. The registry in
+`router.assessors.registry` controls timeouts, circuit breaking and caching.
 
 | Setting (under `backend`) | Default | Effect |
 | --- | --- | --- |
@@ -319,34 +289,68 @@ lists `jev` and the offline `heuristic` fallback and can accept extra
 assessors registered in Python for probing; they cannot replace Jev through
 policy.
 
-### Read-only web API
-
-Every `/api/*` route still requires the token and the host allowlist. There is
-no dispatch endpoint; `/api/dispatch` is 404 for every method.
-
-| Method | Path | Purpose |
-| --- | --- | --- |
-| GET | `/api/healthz` | Version, policy validity, assessor circuit state, session store readability |
-| GET | `/api/adapters` | Every adapter with capabilities, status (`ready`/`unavailable`/`unconfigured`/`invalid`) and public settings; credential values are never returned |
-| GET | `/api/sessions?limit=N` | Recent session summaries without task or handoff bodies (1-200) |
-| GET | `/api/sessions/<id>` | One session with its decision, task and handoff snapshot |
-| POST | `/api/assessors/probe` | Offline probe of all assessors, or `{"name":"jev"}`; `{"live":true}` runs one tiny Jev request through the same timeout and breaker |
-
-### Code layout
-
-| Package | Responsibility |
-| --- | --- |
-| `router.core` | Policy validation, inline overrides, quota eligibility, distributions and penalty ranking with an injected availability check |
-| `router.assessors` | Fixed Jev judge registry with timeout, circuit breaker and cache; System One requests; offline keyword rules |
-| `router.adapters` | Local configuration, sessions, logs, Git worktrees, quota reads and dispatch transports |
-| `router.host` | CLI and web entry points, legacy decision serialization and explicit dispatch |
+### Policy compatibility
 
 Policy v4 retains the flat v3 fields and names the existing adapter in
 `dispatch.adapter` (`herdr`). Loading v3 migrates in memory. Only an explicit
 save writes the migrated policy and backs up the original. The original
 `router.*` imports still resolve to the same implementations.
 
-### Remotes and CNB
+## Optional legacy Herdr TUI integration
+
+The original [Herdr](https://herdr.dev) 0.9.x TUI supports plugin actions
+and prefix shortcuts. These settings have no effect on herdr-core (`hc`)
+or herdr-app. To enable the old TUI integration, run `herdr-router setup`
+without the skip flags. It links the plugin, backs up changed configuration
+and tries to reload the old Herdr server. Existing bindings take precedence.
+
+https://github.com/user-attachments/assets/a3fac404-4d1f-4d71-b9cc-b34376324952
+
+*16-second demo ([MP4](docs/media/herdr-router-demo.mp4)): Ctrl+B, then d opens
+the router. Enter a task, see the recommended agent, model and effort, then
+press Enter to start Codex in a new pane. The interface is in English; typing
+and waiting are sped up, with the popup's local path hidden.*
+
+`setup` adds these bindings to `~/.config/herdr/config.toml` (or
+`HERDR_CONFIG_PATH`), preserving keys already in use. If you skipped shortcuts
+or need different keys, add them manually:
+
+```toml
+[[keys.command]]
+key = "prefix+d"
+type = "plugin_action"
+command = "herdr-router.route"
+
+[[keys.command]]
+key = "prefix+ctrl+d"
+type = "plugin_action"
+command = "herdr-router.route-selection"
+
+[[keys.command]]
+key = "prefix+shift+e"
+type = "plugin_action"
+command = "herdr-router.open-editor"
+```
+
+Run `herdr server reload-config` to apply them. `prefix` means your configured
+Herdr prefix key: press it first, then the key below. Linking the plugin alone
+does not install these bindings; `setup` does.
+
+| After the prefix | Action |
+|---|---|
+| `d` | Open the router popup for the focused pane |
+| `Ctrl+d` | Open the popup with selected terminal text as the task |
+| `Shift+e` | Open the local web editor |
+
+In the popup, enter a task and press Enter to see the recommendation. Press
+Enter again to dispatch it: the popup hides itself at once and dispatches in
+the background, so you keep working while the pane is created; a failure or an
+unconfirmed delivery reopens it with the details. `Esc` (or Ctrl-C) closes the
+popup from any prompt. To adjust instead, type `k` (profile), `m` (model),
+`e` (effort), or `t` (task), then press Enter. The
+[guide](docs/guide.md#herdr-plugin-actions) has more details.
+
+## Remotes and CNB
 
 `origin` is GitHub. `.cnb.yml` runs the Python and frontend suites on CNB
 push and pull-request events. The CNB mirror

@@ -121,8 +121,14 @@ class MagpieNativeTest(unittest.TestCase):
 
     def test_local_magpie_file_is_read_conservatively(self):
         path = Path.home() / ".config/magpie/quotas.json"
-        if not path.is_file():
-            self.skipTest("no local Magpie file")
+        try:
+            if not path.is_file():
+                self.skipTest("no local Magpie file")
+        except PermissionError:
+            # A sandbox can deny even stat(). The adapter must report uncertainty.
+            blocked = um.read_snapshots(path)
+            self.assertEqual(evaluate_eligibility(blocked).status, "unknown")
+            return
         snaps = um.read_snapshots(path)
         self.assertGreaterEqual(len(snaps), 1)
         result = evaluate_eligibility(snaps)

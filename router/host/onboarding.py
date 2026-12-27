@@ -37,6 +37,25 @@ def search_path(policy: dict) -> str:
         os.path.expanduser(p) for p in policy.get("env", {}).get("extra_path", [])]])
 
 
+def host_paths(policy: dict) -> dict[str, str]:
+    """Find installed host components without launching them or inferring live state."""
+    found = {}
+    search = search_path(policy)
+    local = os.environ.get("LOCALAPPDATA") if WINDOWS else None
+    for name in ("herdr-core", "hc", "herdr-app"):
+        try:
+            binary = shutil.which(name, path=search)
+            if binary:
+                found[name] = binary
+            elif local and name != "hc":
+                candidate = Path(local) / "Programs" / name / f"{name}.exe"
+                if candidate.is_absolute() and candidate.is_file():
+                    found[name] = str(candidate)
+        except (OSError, ValueError):
+            continue  # An inaccessible optional component must not block other checks.
+    return found
+
+
 def detected_agents(policy: dict) -> list[str]:
     return [kind for kind in SKILL_DIRS if shutil.which(
         policy.get("binaries", {}).get(kind, "cursor-agent" if kind == "cursor" else kind),
@@ -281,8 +300,20 @@ def check(args, policy: dict) -> list[dict]:
     if not (model.REPO_ROOT / "skill/SKILL.md").is_file():
         add("skill-source", "error", "仓库缺少 skill/SKILL.md", "Checkout is missing skill/SKILL.md")
 
+    hosts = host_paths(policy)
+    if hosts:
+        paths = ", ".join(f"{name}={path}" for name, path in hosts.items())
+        add("host", "ok",
+            f"检测到宿主组件 {paths}（仅检查安装路径，未检查运行状态）",
+            f"Found host components {paths} (installation paths only, running state unchecked)")
+    else:
+        add("host", "warning",
+            "未检测到 herdr-core、hc 或 herdr-app，仍可独立使用路由 CLI",
+            "No herdr-core, hc or herdr-app detected. The routing CLI works independently.")
+
     binary = os.environ.get("HERDR_BIN_PATH") or shutil.which("herdr", path=search_path(policy))
-    add("herdr", "ok" if binary else "missing", binary or "未找到 Herdr；请先安装 Herdr", binary or "Herdr not found; install Herdr first")
+    add("herdr", "ok" if binary else "missing", binary or "未找到可选的旧版 Herdr TUI",
+        binary or "Optional legacy Herdr TUI not found")
     if install and args.no_plugin:
         add("plugin", "skipped", "已跳过插件链接", "Plugin linking skipped")
     else:
@@ -292,8 +323,8 @@ def check(args, policy: dict) -> list[dict]:
                 run_herdr(binary, "plugin", "link", str(model.REPO_ROOT))
                 status = plugin_status()
             add("plugin", status,
-                "Herdr 插件；缺失时运行 setup；版本不同或已禁用时检查 herdr plugin list --plugin herdr-router --json",
-                "Herdr plugin; run setup if missing; inspect conflicts with herdr plugin list --plugin herdr-router --json")
+                "旧版 Herdr TUI 可选插件，使用 herdr plugin list --plugin herdr-router --json 检查",
+                "Optional legacy Herdr TUI plugin. Inspect with herdr plugin list --plugin herdr-router --json")
         except (OSError, ValueError, TypeError, AttributeError, subprocess.TimeoutExpired) as error:
             add("plugin", "error", str(error), str(error))
 
@@ -341,7 +372,13 @@ def run(args) -> int:
     from .cli import language
     lang = language(policy)
     rows = [{"id": row["id"], "status": row["status"], "message": row[lang]} for row in rows]
-    ok = not any(row["status"] in BAD for row in rows)
+    # Keep each legacy diagnostic intact. Only setup that includes legacy
+    # integration requires it to succeed.
+    required = rows
+    if args.cmd == "doctor" or (args.no_plugin and args.no_shortcuts):
+        required = [row for row in rows if row["id"] not in ("herdr", "plugin", "shortcuts")
+                    and not row["id"].startswith("key:")]
+    ok = not any(row["status"] in BAD for row in required)
     if args.json:
         print(json.dumps({"command": args.cmd, "ok": ok, "checks": rows}, ensure_ascii=False))
     else:
