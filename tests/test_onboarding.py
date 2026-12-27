@@ -339,6 +339,22 @@ if sys.argv[1:3] == ['plugin', 'link']:
         self.assertTrue(json.loads(doctor.stdout)['ok'])
         self.assertEqual(self.snapshot(), before)
 
+    def test_appdata_plugin_registry_and_platform_support(self):
+        path = self.home / 'AppData/Roaming/herdr/plugins.json'
+        path.parent.mkdir(parents=True)
+        entry = {'plugin_id': 'herdr-router', 'plugin_root': str(self.repo), 'enabled': True,
+                 'platforms': ['macos', 'linux']}
+        path.write_text(json.dumps([entry]))
+        current = 'windows' if os.name == 'nt' else ('darwin' if sys.platform == 'darwin' else 'linux')
+        expected = 'ok' if current in entry['platforms'] else 'unsupported'
+        self.assertEqual(onboarding.plugin_status(), expected)
+        entry['platforms'] = ['macos', 'linux', 'windows']
+        path.write_text(json.dumps([entry]))
+        self.assertEqual(onboarding.plugin_status(), 'ok')
+        entry['enabled'] = False
+        path.write_text(json.dumps([entry]))
+        self.assertEqual(onboarding.plugin_status(), 'conflict')
+
     def test_chinese_report(self):
         with mock.patch.dict(os.environ, {'HERDR_ROUTER_LANGUAGE': 'zh'}):
             code, result = self.run_cli('doctor')

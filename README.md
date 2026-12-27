@@ -265,6 +265,15 @@ Data older than five minutes or past a reset is stale. The command exits 0
 for `eligible` and 1 for `unknown` or `exhausted`. Only confirmed exhaustion
 of every pool prompts for a new choice.
 
+Live Magpie snapshots (`{"<provider>/<user>": {"at": ..., "quota": {"provider",
+"user", "windows": [{"name", "used", "limit"|"display", "resetsAt", "aside"}]}}}`)
+are also supported: `display` like `"42.27 / 500"` or `"$0.00 / $2.00"` and
+`used`/`limit` yield a 0..1 remaining ratio per window, with the tightest
+window deciding the pool. `aside: true` rows without a ceiling are skipped;
+windows with no usable ceiling, future observations and stale data stay
+`unknown` rather than being called exhausted. Pools are keyed by
+`provider/user`, so several CLI aliases for the same account are counted once.
+
 Set `dispatch.usage` to `{"source":"magpie","account_id":"dev"}` to check
 that account before a submission. An optional `path` selects another file.
 Both unknown and exhausted eligibility stop the submission. Assessment,

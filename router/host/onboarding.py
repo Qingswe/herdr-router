@@ -29,7 +29,7 @@ BINDINGS = {
     "prefix+ctrl+d": "herdr-router.route-selection",
     "prefix+shift+e": "herdr-router.open-editor",
 }
-BAD = {"missing", "conflict", "error"}
+BAD = {"missing", "conflict", "error", "unsupported"}
 
 
 def search_path(policy: dict) -> str:
@@ -144,10 +144,16 @@ def herdr_config() -> Path:
     return Path(os.environ.get("HERDR_CONFIG_PATH") or Path.home() / ".config/herdr/config.toml").expanduser()
 
 
+def plugin_registry_paths() -> list[Path]:
+    """Herdr 0.9.x keeps the local registry in AppData/Roaming on Windows."""
+    return [Path.home() / ".config/herdr/plugins.json",
+            Path.home() / "AppData/Roaming/herdr/plugins.json"]
+
+
 def plugin_status() -> str:
     # Herdr's local registry is independent of the running server. Doctor needs no RPC.
-    registry = Path.home() / ".config/herdr/plugins.json"
-    if not registry.exists():
+    registry = next((p for p in plugin_registry_paths() if p.exists()), None)
+    if registry is None:
         return "missing"
     plugins = json.loads(registry.read_text(encoding="utf-8"))
     if not isinstance(plugins, list):
@@ -156,6 +162,11 @@ def plugin_status() -> str:
         if plugin.get("plugin_id") == "herdr-router":
             if (Path(plugin.get("plugin_root", "")).resolve() == model.REPO_ROOT.resolve()
                     and plugin.get("enabled") is True):
+                platforms = plugin.get("platforms")
+                if isinstance(platforms, list) and platforms:
+                    current = "windows" if WINDOWS else ("darwin" if sys.platform == "darwin" else "linux")
+                    if current not in platforms:
+                        return "unsupported"
                 return "ok"
             return "conflict"
     return "missing"

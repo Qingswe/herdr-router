@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import threading
 import time
 from concurrent.futures import Future
@@ -80,7 +81,100 @@ def _snapshot(row, observed, now, max_age_s):
         return UsageSnapshot(account, "magpie", None, "unknown", (), pool)
 
 
+_DISPLAY_RE = re.compile(r"^\s*[^\d-]*(-?\d[\d,]*(?:\.\d+)?)\s*/\s*[^\d-]*(-?\d[\d,]*(?:\.\d+)?)\s*$")
+
+
+def _ratio_from_display(text) -> float | None:
+    """Magpie's '42.27 / 500' or '$0.00 / $2.00' quota readout."""
+    if not isinstance(text, str):
+        return None
+    m = _DISPLAY_RE.match(text)
+    if not m:
+        return None
+    try:
+        used, limit = float(m.group(1).replace(",", "")), float(m.group(2).replace(",", ""))
+    except ValueError:
+        return None
+    if limit <= 0 or used < 0 or used > limit:
+        return None
+    return round(1 - used / limit, 6)
+
+
+def _native_window(row: dict) -> UsageWindow | None:
+    """One window of Magpie's live `quota.windows` format.
+
+    Windows without a ceiling are unknown; `aside: true` rows are informational
+    slices (for example 'Cursor Models' or 'Total credits') and are skipped
+    unless they carry a usable ratio.
+    """
+    if not isinstance(row, dict):
+        raise ValueError("invalid quota window")
+    name = row.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("missing window name")
+    ratio = None
+    display = row.get("display")
+    if isinstance(display, str):
+        ratio = _ratio_from_display(display)
+    if ratio is None:
+        limit, used = row.get("limit"), row.get("used")
+        if (_is_number(limit) and limit > 0 and _is_number(used) and 0 <= used <= limit):
+            ratio = round(1 - used / limit, 6)
+    if ratio is None:
+        if row.get("aside") is True:
+            return None
+        raise ValueError("no usable quota ceiling")
+    reset = row.get("resetsAt", row.get("reset_at", row.get("resetsAtMs")))
+    reset_at = _timestamp(reset) if reset is not None else None
+    return UsageWindow(name.strip(), ratio, reset_at)
+
+
+def _is_number(value) -> bool:
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def _native_snapshot(key: str, row, *, now: float, max_age_s: float, modified_at=None) -> UsageSnapshot:
+    account = key if isinstance(key, str) and key.strip() else ""
+    if not account or not isinstance(row, dict) or not isinstance(row.get("quota"), dict):
+        return UsageSnapshot(account, "magpie", None, "unknown", (), account or None)
+    quota = row["quota"]
+    provider = quota.get("provider") or account.split("/", 1)[0]
+    user = quota.get("user") or (account.split("/", 1)[1] if "/" in account else account)
+    pool = f"{provider}/{user}" if isinstance(provider, str) and isinstance(user, str) and user else account
+    try:
+        at = _timestamp(row.get("at", modified_at))
+        raw = quota.get("windows", [])
+        if not isinstance(raw, list):
+            raise ValueError("invalid windows")
+        windows = tuple(w for w in (_native_window(item) for item in raw) if w is not None)
+        if at > now + 60:
+            certainty = "unknown"
+        elif now - at > max_age_s or any(w.reset_at is not None and w.reset_at <= now for w in windows):
+            certainty = "stale"
+        elif not windows:
+            certainty = "unknown"
+        elif min(w.remaining_ratio for w in windows) == 0:
+            certainty = "exhausted"
+        else:
+            certainty = "fresh"
+        return UsageSnapshot(account, "magpie", at, certainty, windows, pool)
+    except (ValueError, TypeError, OSError, OverflowError):
+        return UsageSnapshot(account, "magpie", None, "unknown", (), pool)
+
+
+def _native_entries(data) -> dict:
+    if isinstance(data, dict) and isinstance(data.get("quota"), dict):
+        return {str(data["quota"].get("provider", "magpie")): data}
+    if not isinstance(data, dict):
+        return {}
+    return {k: v for k, v in data.items()
+            if isinstance(v, dict) and isinstance(v.get("quota"), dict) and "at" in v}
+
+
 def parse_snapshots(data, *, now: float, max_age_s: float = 300, modified_at=None) -> tuple[UsageSnapshot, ...]:
+    if entries := _native_entries(data):
+        return tuple(_native_snapshot(key, row, now=now, max_age_s=max_age_s, modified_at=modified_at)
+                     for key, row in entries.items())
     observed, source_stale = modified_at, False
     if isinstance(data, dict):
         observed = data.get("observed_at", data.get("observedAt", modified_at))
