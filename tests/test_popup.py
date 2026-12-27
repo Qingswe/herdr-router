@@ -9,21 +9,23 @@ import errno
 import io
 import json
 import os
-import pty
 import re
 import select
 import subprocess
 import sys
 import tempfile
-import termios
 import threading
 import time
-import tty
 import unicodedata
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+
+if os.name == "posix":
+    import pty
+    import termios
+    import tty
 
 from router import cli, herdr, model
 from router.score import Decision
@@ -35,6 +37,7 @@ def decision() -> Decision:
     return cli.route_task("rename a variable", POLICY, use_backend=False)
 
 
+@unittest.skipUnless(os.name == "posix", "Requires a POSIX pseudo-terminal")
 class EditorTest(unittest.TestCase):
     """Drive _edited_line over a pty master; the slave fd plays the popup tty."""
 
@@ -198,6 +201,7 @@ class TerminalScreen:
         return ["".join(row).rstrip() for row in self.rows]
 
 
+@unittest.skipUnless(os.name == "posix", "Requires a POSIX pseudo-terminal")
 class RealPTYEditorTest(unittest.TestCase):
     """Both input and output use a fresh PTY; the child never opens a Herdr popup."""
 
@@ -509,8 +513,14 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(job["direction"], "auto")
         self.assertEqual(cli._decision_from_dict(job["decision"]), self.d)
         argv = popen.call_args.args[0]
+        self.assertEqual(Path(argv[1]), model.REPO_ROOT / "bin/herdr-router")
         self.assertEqual(argv[2:4], ["popup-dispatch", "--payload"])
-        self.assertEqual(popen.call_args.kwargs["start_new_session"], True)
+        if os.name == "nt":
+            flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS | subprocess.CREATE_NO_WINDOW
+            self.assertEqual(popen.call_args.kwargs["creationflags"], flags)
+            self.assertNotIn("start_new_session", popen.call_args.kwargs)
+        else:
+            self.assertTrue(popen.call_args.kwargs["start_new_session"])
         payload.unlink()
 
     def test_spawn_failure_removes_the_payload(self):
@@ -648,8 +658,10 @@ class PopupBackgroundFlowTest(unittest.TestCase):
     """Inside a plugin popup, Enter must spawn the worker instead of dispatching inline."""
 
     def setUp(self):
+        self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+        state = self.enterContext(tempfile.TemporaryDirectory())
         env = mock.patch.dict(os.environ, {"HERDR_PLUGIN_ENTRYPOINT_ID": "popup",
-                                           "HERDR_PLUGIN_STATE_DIR": tempfile.mkdtemp()})
+                                           "HERDR_PLUGIN_STATE_DIR": state})
         env.start()
         self.addCleanup(env.stop)
 

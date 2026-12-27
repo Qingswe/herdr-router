@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 4,
   "backend": {
     "enabled": true,
     "base_url": "https://opencode.ai/zen",
@@ -808,6 +808,7 @@
     "cursor": "cursor-agent"
   },
   "dispatch": {
+    "adapter": "herdr",
     "agent_start_timeout_ms": 60000,
     "direction": "auto"
   },

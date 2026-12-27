@@ -147,7 +147,7 @@ const trialReply = () => ({ decision: {
   ],
 } });
 
-async function harness({ manualMap = false, deferDefaults = false, policy = fixture(), languages = ["zh-CN"], storedLanguage = null, blockedStorage = false } = {}) {
+async function harness({ policyPath = "/isolated/policy.json", manualMap = false, deferDefaults = false, policy = fixture(), languages = ["zh-CN"], storedLanguage = null, blockedStorage = false } = {}) {
   const document = new Element("document"); document.innerHTML = html;
   document.createElement = (tag) => new Element(tag);
   document.activeElement = document.querySelector("body");
@@ -165,7 +165,7 @@ async function harness({ manualMap = false, deferDefaults = false, policy = fixt
     if (method === "GET") {
       if (url === "/api/policy/default" && deferDefaults) return pendingRequest(url, method, null);
       const replies = {
-        "/api/policy": { policy, source: "user", path: "/isolated/policy.json", installed: { codex: true, claude: true, kimi: false } },
+        "/api/policy": { policy, source: "user", path: policyPath, installed: { codex: true, claude: true, kimi: false } },
         "/api/policy/default": { policy: { ...copy(policy), profiles: [policy.profiles[1]] } },
         "/api/log?limit=200": { entries: [] }, "/api/models": { models: {} },
       };
@@ -473,6 +473,7 @@ test("a queued newer map survives an in-flight network failure", async (h) => {
 
 test("English is usable across every editor view", async (h) => {
   assert.equal(h.el("html").getAttribute("lang"), "en");
+  assert.equal(h.el("#source").textContent, "~\\AppData\\Roaming\\TaskRouter\\policy.json");
   assert.equal(h.el("#btn-save").textContent, "Save");
   assert.match(h.el("#btn-revert").getAttribute("title"), /Discard/);
   for (const tab of ["chart", "dims", "trial", "settings", "json"]) {
@@ -484,7 +485,7 @@ test("English is usable across every editor view", async (h) => {
   await h.startTrial(); h.request("/api/route").reply(200, trialReply()); await h.flush();
   assert.match(h.el("#trialbox").textContent, /Recommended profile/);
   assert.doesNotMatch(h.el("#trialbox").textContent, /\p{Script=Han}/u);
-}, { languages: ["en-US"] });
+}, { languages: ["en-US"], policyPath: "C:\\Users\\测试 User\\AppData\\Roaming\\TaskRouter\\policy.json" });
 
 test("switching language preserves draft, trial, history and unapplied JSON", async (h) => {
   await h.select(); await h.editLabel("User label 中文");

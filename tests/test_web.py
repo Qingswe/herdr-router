@@ -19,6 +19,7 @@ class WebApiTest(unittest.TestCase):
     def setUpClass(cls):
         # API/scoring tests simulate installed CLIs and never discover real accounts/models.
         available = lambda binary: f"/test/bin/{binary}"
+        cls.enterClassContext(mock.patch.object(web.herdr, "supported_kinds", return_value=[]))
         for name in ("decide", "rank_at", "territory"):
             cls.enterClassContext(mock.patch.object(web, name, partial(getattr(web, name), which=available)))
         cls.enterClassContext(mock.patch.object(web, "_installed_kinds",
@@ -53,6 +54,9 @@ class WebApiTest(unittest.TestCase):
                 return resp.status, json.loads(resp.read() or b"{}")
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read() or b"{}")
+
+    def test_no_web_dispatch_even_with_valid_token(self):
+        self.assertEqual(self.req("/api/dispatch", "POST", {"task": "rename x"})[0], 404)
 
     def test_token_required(self):
         self.assertEqual(self.req("/api/policy", token=False)[0], 401)

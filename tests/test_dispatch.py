@@ -59,7 +59,7 @@ class DispatchTest(unittest.TestCase):
 
     def records(self):
         path = Path(self.tmp) / "decisions.jsonl"
-        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
 
     def assert_record(self, record, stage, prompt_status, status, error=None,
                       pane_id="new-pane", agent="r-test-1"):

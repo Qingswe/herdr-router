@@ -27,7 +27,7 @@ class WorkspaceTest(unittest.TestCase):
         self.git('config', 'user.email', 'test@example.invalid')
         self.git('config', 'user.name', 'Test')
         (self.repo / 'sub').mkdir()
-        (self.repo / 'sub' / 'file').write_text('初始\n')
+        (self.repo / 'sub' / 'file').write_text('初始\n', encoding='utf-8')
         (self.repo / '.gitignore').write_text('assets/\nbuild/\n')
         self.git('add', '.')
         self.git('commit', '-qm', 'initial')
@@ -93,7 +93,7 @@ class WorkspaceTest(unittest.TestCase):
         self.git('add', '.')
         self.git('commit', '-qm', 'nested')
         meta = self.create(nested)
-        self.assertEqual(meta['relative_cwd'], 'sub/深 directory/nested')
+        self.assertEqual(Path(meta['relative_cwd']), Path('sub/深 directory/nested'))
         self.assertEqual((Path(meta['cwd']) / 'tracked').read_text(), 'content')
         (self.repo / '.gitmodules').write_text('[submodule "old"]\n path = old\n url = unused\n')
         self.git('add', '.gitmodules')
@@ -116,7 +116,7 @@ class WorkspaceTest(unittest.TestCase):
     def test_hooks_run_and_checkpoint_precedes_checkout(self):
         marker = self.tmp / 'hook-ran'
         hook = self.repo / '.git' / 'hooks' / 'post-checkout'
-        hook.write_text('#!/bin/sh\nprintf hook > ' + "'" + str(marker) + "'" + '\n')
+        hook.write_text('#!/bin/sh\nprintf hook > ' + "'" + marker.as_posix() + "'" + '\n', encoding='utf-8', newline='\n')
         hook.chmod(0o755)
         def checkpoint(meta):
             self.assertFalse(marker.exists())
@@ -260,7 +260,10 @@ class WorkspaceTest(unittest.TestCase):
     def test_read_query_has_small_timeout_and_no_diagnostics(self):
         original = subprocess.Popen
         def slow(argv, **kwargs):
-            return original(['/bin/sh', '-c', 'sleep 10'], **kwargs)
+            # Simulate a stalled Git query, leaving taskkill available on Windows.
+            if argv[0] == 'git':
+                argv = [sys.executable, '-c', 'import time; time.sleep(10)']
+            return original(argv, **kwargs)
         started = time.monotonic()
         with mock.patch.object(w.subprocess, 'Popen', side_effect=slow):
             exc = self.error('workspace_query_timeout', w.inspect, str(self.repo), isolation='worktree', timeout_ms=30)

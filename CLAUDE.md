@@ -227,7 +227,9 @@ p=model.load(); print(json.dumps(classify.systemone_request('把这个变量重�
 
 **改校验规则**：`model.validate` 返回 `[{path, message}]`，path 要能被前端 `data-path` 定位（格式 `profiles[i].field` / `dimensions[i].field`）。`model.save` 校验失败抛 `InvalidPolicy`，成功时原子写入（tempfile + replace）并轮转备份。
 
-**网页 API 一览**：`GET /api/policy`、`GET /api/policy/default`、`GET /api/log`、`GET /api/models`（catalog）、`PUT /api/policy`（保存）、`POST /api/route`（试运行）、`POST /api/map`（领地图：`score.territory()` 在平面上按 `steps`×`steps` 采样，每个采样点用点分布跑一遍 `rank()`，返回 `{x, y, ids, grid}`；带 `at: [x, y]` 时只返回该点前三名，给悬停读数用。前端不复制打分公式）。
+**网页 API 一览**：`GET /api/policy`、`GET /api/policy/default`、`GET /api/log`、`GET /api/models`（catalog）、`PUT /api/policy`（保存）、`POST /api/route`（试运行）、`POST /api/map`（领地图：`score.territory()` 在平面上按 `steps`×`steps` 采样，每个采样点用点分布跑一遍 `rank()`，返回 `{x, y, ids, grid}`；带 `at: [x, y]` 时只返回该点前三名，给悬停读数用。前端不复制打分公式）。只读状态接口：`GET /api/healthz`、`GET /api/adapters`（能力与公开设置，绝不回传凭据值）、`GET /api/sessions?limit=N`、`GET /api/sessions/<id>`、`POST /api/assessors/probe`（`{"live":true}` 才走一次真实 Jev 探测）。这些接口都不派发。
+
+**评估器**：判断模型固定 `jev-1.13-free`，`model.validate` 拒绝 `backend.model`/`backend.assessor` 改成别的。所有 Jev 调用经 `router.assessors.registry`（超时 `timeout_s`、连续失败熔断 `failure_threshold`/`circuit_cooldown_s`、TTL 缓存 `cache_ttl_s`），失败仍回退离线关键词规则并写 `systemone_error`；不改变评分与 JSON 契约。
 
 **改网页 API**：所有 `/api/*` 都必须过 `_guard()`（Host 白名单）和 `_authed()`（cookie `hr_token` 或 `X-Router-Token`，`hmac.compare_digest` 比较）；写接口要求 `Content-Type: application/json`（挡表单 CSRF）。**网页永远不能触发 dispatch**——它能改启动参数，再能派发就等于远程执行。新增接口同步在 `tests/test_web.py` 加 401/403 用例。
 

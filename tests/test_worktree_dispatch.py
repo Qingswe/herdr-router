@@ -185,7 +185,7 @@ class WorktreeDispatchTest(unittest.TestCase):
         self.assertEqual(stored["workspace"], error.workspace)
         self.assertEqual((stored["stage"], stored["prompt_status"], stored["workspace"]["state"]),
                          ("workspace", "not_sent", "unknown"))
-        log = json.loads((self.state / "decisions.jsonl").read_text().splitlines()[0])
+        log = json.loads((self.state / "decisions.jsonl").read_text(encoding="utf-8").splitlines()[0])
         self.assertEqual(log["workspace"], error.workspace)
         self.split.assert_not_called()
 

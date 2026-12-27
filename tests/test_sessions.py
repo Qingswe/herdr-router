@@ -79,7 +79,8 @@ class SessionsTest(unittest.TestCase):
                          ("prepare", "in_progress", "not_sent"))
         self.assertEqual(stored["owner_pid"], os.getpid())
         self.assertLessEqual(abs(stored["created_at"] - int(time.time() * 1000)), 2000)
-        self.assertEqual(self.db.stat().st_mode & 0o777, 0o600)
+        if os.name == "posix":
+            self.assertEqual(self.db.stat().st_mode & 0o777, 0o600)
         self.assertEqual(list(self.state.iterdir()), [self.db])
 
     def test_task_defaults_to_decision_prompt(self):
@@ -128,7 +129,10 @@ class SessionsTest(unittest.TestCase):
         other.mkdir()
         self.assert_error("session_cwd_mismatch", self.create, parent_id=parent["id"], cwd=str(other), handoff=handoff)
         alias = self.tmp / "alias"
-        alias.symlink_to(self.tmp, target_is_directory=True)
+        if os.name == "nt":
+            alias = other / ".."
+        else:
+            alias.symlink_to(self.tmp, target_is_directory=True)
         child = self.create(parent_id=parent["id"], cwd=str(alias), phase="review", handoff=handoff)
         self.assertNotEqual(child["id"], parent["id"])
         self.assertEqual(child["parent_id"], parent["id"])

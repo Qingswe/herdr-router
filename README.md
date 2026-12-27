@@ -208,6 +208,147 @@ popup from any prompt. To adjust instead, type `k` (profile), `m` (model),
 `e` (effort), or `t` (task), then press Enter. The
 [guide](docs/guide.md#herdr-plugin-actions) has more details.
 
+## TaskRouter on Windows
+
+Use Python 3.11 or newer from the checkout. These commands inspect the
+installation, preview a task offline and list existing sessions.
+
+```powershell
+.\bin\herdr-router.cmd doctor --json
+.\bin\herdr-router.cmd route "rename a variable" --no-systemone --json
+.\bin\herdr-router.cmd dispatch "rename a variable" --no-systemone --dry-run --json
+.\bin\herdr-router.cmd session list
+```
+
+The previews need a matching agent CLI on PATH. Omit `--no-systemone` to use
+the configured assessor. A missing integration makes `doctor` exit with
+status 1 and a JSON report. Windows opens the local web editor for `popup`,
+`action route` and `action route-selection`. These shortcuts print a private
+access URL. They never send the selection or launch an agent. Stop the
+editor with `.\bin\herdr-router.cmd ui --stop`.
+
+Windows setup uses links when available. Without symlink privileges it
+installs a launcher pointing to this checkout and copies the skill files.
+Existing conflicting files are preserved.
+
+| Directory | First override | Legacy override | Windows default |
+| --- | --- | --- | --- |
+| Configuration | `TASK_ROUTER_CONFIG_DIR` | `HERDR_PLUGIN_CONFIG_DIR` | `%APPDATA%\TaskRouter` |
+| State | `TASK_ROUTER_STATE_DIR` | `HERDR_PLUGIN_STATE_DIR` | `%LOCALAPPDATA%\TaskRouter` |
+
+## Usage and explicit dispatch (policy v4)
+
+`usage --json` reads `~/.config/magpie/quotas.json` locally. Supply `--path`
+with a file or its directory, and optionally `--account ID` to inspect one
+account and its shared pool. For example, a local test file can contain
+
+```json
+{
+  "accounts": [
+    {
+      "account_id": "dev",
+      "pool_id": "team",
+      "windows": [
+        {"pool": "hour", "remaining_ratio": 0.75},
+        {"pool": "week", "remaining_ratio": 0.2}
+      ]
+    }
+  ]
+}
+```
+
+The report lists a shared pool once and uses its smallest remaining fraction.
+`observed_at` and window `reset_at` accept Unix timestamps or ISO 8601 times
+with a timezone. Missing observation times use the file's modification time.
+Reads time out after 0.5 seconds and are cached in memory for 15 seconds.
+Data older than five minutes or past a reset is stale. The command exits 0
+for `eligible` and 1 for `unknown` or `exhausted`. Only confirmed exhaustion
+of every pool prompts for a new choice.
+
+Set `dispatch.usage` to `{"source":"magpie","account_id":"dev"}` to check
+that account before a submission. An optional `path` selects another file.
+Both unknown and exhausted eligibility stop the submission. Assessment,
+penalty ranking, `route` and `dispatch --dry-run` remain independent of quota.
+
+Choose the transport in `dispatch.adapter` or for one call with
+`dispatch --adapter NAME`. Settings live under `dispatch.NAME`. The four
+additional transports require `--authorize` on each real submission.
+Use `--profile` to pin a particular profile or `--kind` to restrict the agent.
+The web editor cannot submit tasks.
+
+| Adapter | Settings and delivery checks |
+| --- | --- |
+| `herdr` | Default. Retains the existing pane, wait and session behavior. |
+| `direct_cli` | Set `argv` to an array such as `["codex", "exec"]`. Native profile arguments follow it. The task goes to UTF-8 stdin. Windows requires a native executable. |
+| `alma_herdr` | Supply `computer_id` (`local` for this computer) and `workspace_id`. An optional `project` must match the workspace folder. Both inventory and `where` must agree. `require_explicit_authorization` is always true. Use a profile without an effort setting. |
+| `rex` | Set `caller`, `host`, `project` and optionally `session_id`. Supply the original `--task-id` for preview and launch. Use a profile without model or effort overrides. A repeated receipt refers to the original attempt. |
+| `http_mcp` | Use an HTTPS or loopback `endpoint`. Set `token_env` to the name of the environment variable holding a bearer token. Adding `tool` selects JSON-RPC `tools/call`. A matching response must explicitly acknowledge delivery with `"ack": true`. |
+
+The four new adapters accept `timeout_s` (default 60). A timeout during
+delivery or a missing receipt leaves delivery `unknown`. Inspect the original
+target and dispatch ID. The router never resends or changes targets.
+`inspect()` and `wait()` return the recorded receipt for these synchronous
+adapters. They do not track subsequent task progress.
+
+### Assessor resilience (Jev stays the judge)
+
+The judge is always `jev-1.13-free`; a `backend.model` or `backend.assessor`
+value that tries to replace it fails policy validation. Every judge call goes
+through `router.assessors.registry` with three transport protections:
+
+| Setting (under `backend`) | Default | Effect |
+| --- | --- | --- |
+| `timeout_s` | `5.0` | Hard wall-clock limit; a slow reply becomes `timeout` and falls back to offline keyword rules |
+| `failure_threshold` | `3` | Consecutive failures before the per-endpoint circuit opens |
+| `circuit_cooldown_s` | `30` | Open time before one half-open trial is allowed again |
+| `cache_ttl_s` | `60` | In-memory TTL cache of successful Jev responses; `0` disables |
+
+The timeout, circuit breaker and cache never change scores: cached responses
+are returned as independent copies, and failures still surface as the
+existing `systemone_error` detail with the heuristic fallback. The registry
+lists `jev` and the offline `heuristic` fallback and can accept extra
+assessors registered in Python for probing; they cannot replace Jev through
+policy.
+
+### Read-only web API
+
+Every `/api/*` route still requires the token and the host allowlist. There is
+no dispatch endpoint; `/api/dispatch` is 404 for every method.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/api/healthz` | Version, policy validity, assessor circuit state, session store readability |
+| GET | `/api/adapters` | Every adapter with capabilities, status (`ready`/`unavailable`/`unconfigured`/`invalid`) and public settings; credential values are never returned |
+| GET | `/api/sessions?limit=N` | Recent session summaries without task or handoff bodies (1-200) |
+| GET | `/api/sessions/<id>` | One session with its decision, task and handoff snapshot |
+| POST | `/api/assessors/probe` | Offline probe of all assessors, or `{"name":"jev"}`; `{"live":true}` runs one tiny Jev request through the same timeout and breaker |
+
+### Code layout
+
+| Package | Responsibility |
+| --- | --- |
+| `router.core` | Policy validation, inline overrides, quota eligibility, distributions and penalty ranking with an injected availability check |
+| `router.assessors` | Fixed Jev judge registry with timeout, circuit breaker and cache; System One requests; offline keyword rules |
+| `router.adapters` | Local configuration, sessions, logs, Git worktrees, quota reads and dispatch transports |
+| `router.host` | CLI and web entry points, legacy decision serialization and explicit dispatch |
+
+Policy v4 retains the flat v3 fields and names the existing adapter in
+`dispatch.adapter` (`herdr`). Loading v3 migrates in memory. Only an explicit
+save writes the migrated policy and backs up the original. The original
+`router.*` imports still resolve to the same implementations.
+
+### Remotes and CNB
+
+`origin` is GitHub. `.cnb.yml` runs the Python and frontend suites on CNB
+push and pull-request events. The CNB mirror
+`https://cnb.cool/qingswe/herdr-router` is not attached yet because it does not
+exist (404); once the empty repository is created, add it with:
+
+```bash
+git remote add cnb https://cnb.cool/qingswe/herdr-router
+git push -u cnb master
+```
+
 ## More
 
 The [user guide](docs/guide.md) covers the scoring formula, the default policy,

@@ -15,6 +15,23 @@ from unittest import mock
 from router import cli, model, onboarding
 
 
+def symlinks_available():
+    if os.name != 'nt':
+        return True
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            (Path(tmp) / 'probe').symlink_to(Path(tmp) / 'target')
+        except OSError as exc:
+            if exc.winerror != 1314:
+                raise
+            return False
+    return True
+
+
+HAS_SYMLINKS = symlinks_available()
+requires_symlinks = unittest.skipUnless(HAS_SYMLINKS, 'Windows symlink privilege unavailable')
+
+
 class OnboardingTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -24,6 +41,7 @@ class OnboardingTest(unittest.TestCase):
         self.repo = (Path(self.temp.name) / 'checkout with spaces').resolve()
         (self.repo / 'bin').mkdir(parents=True)
         (self.repo / 'bin/herdr-router').write_text('#!/usr/bin/env python3\n')
+        (self.repo / 'bin/herdr-router.cmd').write_bytes((model.REPO_ROOT / 'bin/herdr-router.cmd').read_bytes())
         (self.repo / 'skill').mkdir()
         (self.repo / 'skill/SKILL.md').write_text('---\nname: herdr-route\ndescription: Delegate work through Herdr\n---\n')
         self.policy = model.load_default()
@@ -40,8 +58,8 @@ class OnboardingTest(unittest.TestCase):
         self.herdr_calls = []
 
     def which(self, binary, **kwargs):
-        if binary == 'herdr-router' and (self.home / '.local/bin/herdr-router').exists():
-            return str(self.home / '.local/bin/herdr-router')
+        if binary in ('herdr-router', 'herdr-router.cmd') and (self.home / '.local/bin' / binary).exists():
+            return str(self.home / '.local/bin' / binary)
         return '/fake/bin/' + binary if binary in self.binaries else None
 
     def herdr(self, binary, *args):
@@ -68,6 +86,7 @@ class OnboardingTest(unittest.TestCase):
             ('link', os.readlink(p)) if p.is_symlink() else ('file', p.read_bytes()) if p.is_file() else ('dir', None))
             for p in self.home.rglob('*')}
 
+    @requires_symlinks
     def test_fresh_install_all_agents_and_read_only_doctor(self):
         code, data, rows = self.report('setup')
         self.assertEqual(code, 0, data)
@@ -105,6 +124,7 @@ class OnboardingTest(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.herdr_calls, [])
 
+    @requires_symlinks
     def test_conflicting_skills_and_broken_links_are_preserved(self):
         path = onboarding.skill_path('claude')
         path.mkdir(parents=True)
@@ -123,6 +143,15 @@ class OnboardingTest(unittest.TestCase):
         self.assertEqual((path / 'SKILL.md').read_text(), 'private skill')
         self.assertEqual(os.readlink(broken), str(self.home / 'deleted checkout'))
         self.assertEqual(cli_link.read_text(), 'existing command')
+
+    @mock.patch.object(onboarding, 'WINDOWS', False)
+    def test_link_permission_error_is_reported_without_retry(self):
+        with mock.patch.object(Path, 'symlink_to', side_effect=PermissionError('denied')) as link:
+            code, _, rows = self.report('setup', '--agent', 'codex', '--no-shortcuts', '--no-plugin')
+        self.assertEqual(code, 1)
+        self.assertEqual(rows['cli']['status'], 'error')
+        self.assertEqual(rows['skill:codex']['status'], 'error')
+        self.assertEqual(link.call_count, 2)
 
     def test_keys_in_other_categories_are_preserved_and_config_backed_up(self):
         path = onboarding.herdr_config()
@@ -159,6 +188,7 @@ class OnboardingTest(unittest.TestCase):
         self.assertEqual(rows['skill:codex']['status'], 'ok')
         self.assertEqual(path.read_text(), '[broken')
 
+    @requires_symlinks
     def test_environment_overrides_and_explicit_agents(self):
         config = self.home / 'custom/herdr.toml'
         with mock.patch.dict(os.environ, {'HERDR_CONFIG_PATH': str(config),
@@ -170,6 +200,7 @@ class OnboardingTest(unittest.TestCase):
             self.assertTrue((self.home / '.agents/skills/herdr-route').is_symlink())
             self.assertNotIn('skill:codex', rows)
 
+    @requires_symlinks
     def test_config_symlink_stays_a_symlink(self):
         target = self.home / 'dotfiles/herdr.toml'
         target.parent.mkdir()
@@ -262,6 +293,7 @@ class OnboardingTest(unittest.TestCase):
         self.assertEqual(rows['skill:codex']['status'], 'ok')
         self.assertTrue(onboarding.herdr_config().exists())
 
+    @requires_symlinks
     def test_doctor_missing_broken_link_and_conflict_is_read_only(self):
         path = onboarding.skill_path('codex')
         path.parent.mkdir(parents=True)
@@ -273,6 +305,7 @@ class OnboardingTest(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.herdr_calls, [])
 
+    @unittest.skipUnless(os.name == "posix", "Fake CLIs require executable shebang scripts")
     def test_real_entrypoint_on_a_clean_machine_with_fake_clis(self):
         fake_bin = self.home / 'fake-bin'
         fake_bin.mkdir()

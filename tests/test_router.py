@@ -212,7 +212,7 @@ class MigrateTest(unittest.TestCase):
 
     def test_ranges_become_midpoints(self):
         pol = model.migrate(self.v2())
-        self.assertEqual(pol["version"], 3)
+        self.assertEqual(pol["version"], 4)
         self.assertNotIn("ranges", pol["profiles"][0])
         self.assertEqual(pol["profiles"][0]["point"], {"difficulty": 0.5, "scope": 1.5})  # full range dropped
         self.assertEqual(model.validate(pol), [])
@@ -232,7 +232,7 @@ class SaveTest(unittest.TestCase):
                 pol = copy.deepcopy(POLICY)
                 pol["scoring"]["cost_weight"] = i / 100
                 model.save(pol, path=path)
-            self.assertEqual(json.loads(path.read_text())["scoring"]["cost_weight"], 0.12)
+            self.assertEqual(json.loads(path.read_bytes())["scoring"]["cost_weight"], 0.12)
             self.assertEqual(len(list((Path(tmp) / "policy.backups").glob("*.json"))), model.BACKUPS_KEPT)
             self.assertEqual([p.name for p in Path(tmp).glob(".policy-*")], [])
 

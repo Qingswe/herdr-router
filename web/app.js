@@ -284,7 +284,7 @@ function render() {
 function renderStatus() {
   window.RouterI18n.apply();
   $("#dirty").hidden = !isDirty();
-  $("#source").textContent = S.source === "user" ? S.path.replace(/^\/(Users|home)\/[^/]+/, "~") : tr("source_defaults");
+  $("#source").textContent = S.source === "user" ? S.path.replace(/^(?:\/(?:Users|home)\/|[A-Za-z]:[\\/]Users[\\/])[^\\/]+/i, "~") : tr("source_defaults");
   const revert = $("#btn-revert"), saveButton = $("#btn-save");
   revert.textContent = tr("discard_changes"); revert.disabled = !isDirty() || S.saveBusy;
   saveButton.disabled = S.saveBusy; saveButton.textContent = S.saveBusy ? tr("saving") : tr("save");

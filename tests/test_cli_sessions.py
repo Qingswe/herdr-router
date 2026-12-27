@@ -68,18 +68,23 @@ class SessionCliTest(unittest.TestCase):
         self.assertEqual(kwargs["parent_id"], self.parent_id)
         self.assertEqual(kwargs["phase"], "review")
         self.assertEqual(kwargs["task"], "next task")
-        self.assertEqual(kwargs["handoff"]["text"], self.handoff.read_text())
+        self.assertEqual(kwargs["handoff"]["text"], self.handoff.read_text(encoding="utf-8"))
         self.assertIn("@opus !hard", send.call_args.args[0].prompt)
         self.assertIn("earlier agent conversation is not automatically available", send.call_args.args[0].prompt)
         payload = json.loads(stdout)
         self.assertEqual((payload["session_id"], payload["parent_id"], payload["phase"]),
                          ("new-id", self.parent_id, "review"))
         self.handoff.write_text("new contents", encoding="utf-8")
-        self.assertNotEqual(kwargs["handoff"]["text"], self.handoff.read_text())
+        self.assertNotEqual(kwargs["handoff"]["text"], self.handoff.read_text(encoding="utf-8"))
 
     def test_explicit_cwd_symlink_to_parent_is_accepted(self):
         alias = self.root / "alias"
-        alias.symlink_to(self.cwd, target_is_directory=True)
+        try:
+            alias.symlink_to(self.cwd, target_is_directory=True)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) != 1314:
+                raise
+            self.skipTest("Creating symlinks requires Windows developer mode or privileges")
         self.assertEqual(self.continuation("--cwd", str(alias))[0], 0)
 
     def test_different_or_missing_cwd_fails_before_route(self):
@@ -139,6 +144,7 @@ class SessionCliTest(unittest.TestCase):
             route.assert_not_called()
             send.assert_not_called()
 
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "Requires a filesystem FIFO")
     def test_handoff_pipe_is_rejected_without_blocking(self):
         fifo = self.root / "pipe"
         os.mkfifo(fifo)
@@ -187,7 +193,7 @@ class SessionCliTest(unittest.TestCase):
         before = sessions.list_sessions()
         code, stdout, stderr, _, send = self.continuation("--dry-run")
         self.assertEqual((code, stderr), (0, ""))
-        self.assertIn(self.handoff.read_text(), json.loads(stdout)["prompt"])
+        self.assertIn(self.handoff.read_text(encoding="utf-8"), json.loads(stdout)["prompt"])
         send.assert_not_called()
         self.assertEqual(before, sessions.list_sessions())
 

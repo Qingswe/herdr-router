@@ -110,6 +110,7 @@ class TerminalLanguageTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch.dict(os.environ, {"HERDR_PLUGIN_CONFIG_DIR": tmp, "HERDR_PLUGIN_STATE_DIR": tmp}), \
                 mock.patch.object(model, "load", return_value=policy), \
+                mock.patch.object(cli, "POSIX_POPUP", True), \
                 mock.patch.object(cli, "live_cwd", return_value=tmp), \
                 mock.patch.object(herdr, "plugin_pane_open") as open_pane:
             self.assertEqual(cli.main(["action", "route"]), 0)
